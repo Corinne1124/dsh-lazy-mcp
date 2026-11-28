@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Forks start with Actions gated off, so the first run may be missed. A manual
+  # trigger lets the same gate be re-run without an artificial commit.
+  workflow_dispatch:
 
 permissions:
   contents: read
