@@ -27,23 +27,23 @@
 | Harness 启动时的 server 进程 | 已启动 | **未启动** |
 | server 启动时机 | 插件激活时 | **首次需要它的工具调用时** |
 | server 停止时机 | 仅在配置重载 / Harness 重启时 | **空闲 `idleDisconnectMs` 之后** |
-| 常驻工具定义 | 每个 MCP 工具一个，每次请求都发送 | **3 个固定的网关工具** |
+| 常驻工具定义 | 每个 MCP 工具一个，每次请求都发送 | **5 个固定的网关工具** |
 | 上下文中的工具 schema | 全部、始终 | **仅在调用 `mcp_tools` 时** |
 | 描述处于休眠的 server | 需要建立连接 | **由缓存的元数据提供** |
 | 每个 server 的生命周期 | 一种行为 | **`lazy` / `lazy-keep-alive` / `eager` / `keep-alive`** |
 
 ## 安装
 
-要求：Node.js 20 或更高版本，以及一个 DSH profile（通常用 Web profile）。本包**不依赖任何 `@deepseek-ai/*` 包**，因此 Harness 的 peer-range 变化不会把它弄坏；它唯一的运行时依赖是 MCP TypeScript 客户端 SDK，也就是官方桥接所用的同一个 SDK。
+要求：Node.js 20 或更高版本，以及运行 0.2.2-rc.1 或更新的 0.2.x 版本的 DSH profile（通常用 Web profile）。本包**不依赖任何 `@deepseek-ai/*` 包**，因此 Harness 的 peer-range 变化不会把它弄坏；它唯一的运行时依赖是 `@modelcontextprotocol/client` 2.4.0，也就是官方桥接所用的同一个 MCP TypeScript SDK。
 
-本包用 `engines.dsh`（`>=0.1.6 <0.4.0`）声明它支持的 Harness 范围。DSH 在导入任何插件代码之前先拿运行版本比对这个范围：不匹配时会警告该插件可能导致崩溃或数据丢失，并要求先给出精确版本豁免（`dsh plugin allow-version`）才能安装或重启。更老的运行时不认识这个字段，直接忽略。
+本包用 `engines.dsh`（`>=0.2.2-rc.1 <0.4.0`）声明它支持的 Harness 范围。DSH 在导入任何插件代码之前先拿运行版本比对这个范围：不匹配时会警告该插件可能导致崩溃或数据丢失，并要求先给出精确版本豁免（`dsh plugin allow-version`）才能安装或重启。预发布版本参与范围比较，因此 `0.2.2-rc.N` 运行时满足该范围。更老的运行时不认识这个字段，直接忽略。
 
 请安装**带版本号**的 tarball，而不是 `releases/latest/download/…` 这个别名。profile 会原样记录安装 spec，可变别名等于没有锁定版本：已有 profile 保留它当初下载的字节，新安装拿到更新的代码，而两者的依赖写法一模一样。带版本号的资产才能让你说得清装的是什么。
 
 ### 方案 A — 安装固定版本的 release tarball
 
 ```sh
-dsh plugin --profile web add https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/download/v0.4.1/dsh-lazy-mcp-0.4.1.tgz
+dsh plugin --profile web add https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/download/v0.5.0/dsh-lazy-mcp-0.5.0.tgz
 ```
 
 然后**重启 `dsh web`**。Host 半边和浏览器半边都从已安装的包加载，而运行中的 Harness 不重启就无法拾取刚安装的模块。
@@ -301,7 +301,7 @@ a call ──┬─ 0–120 s ────── 正在使用   (ready)
 
 要在几分钟内看全三种状态，把窗口设为 `180`：120 s 的正在使用、60 s 的已连接，然后休眠。
 
-该路由**只暴露名字、状态和计数**——从不暴露 transport 目标（它可能是一条命令行），也从不暴露环境变量的值。`GET` 是只读的，无法唤醒 server。`webServer` 是通过 `ctx.get` 读取的**软**依赖，因此 headless 和 SDK profile 会加载插件并获得三个网关工具，只是没有面板。
+该路由**只暴露名字、状态和计数**——从不暴露 transport 目标（它可能是一条命令行），也从不暴露环境变量的值。`GET` 是只读的，无法唤醒 server。`webServer` 是**可选**依赖：路由由一个用 `ctx.inject(['webServer'])` 创建的子 fiber 注册，因此只要 HTTP 载体被组装（哪怕是在本插件之后）路由就会出现，载体被替换时会重新注册。headless 和 SDK profile 从不运行这个子 fiber，网关工具照常工作。
 
 ### 会话内的小徽章
 
@@ -371,7 +371,9 @@ a call ──┬─ 0–120 s ────── 正在使用   (ready)
 pnpm run verify   # or: node verify.mjs
 ```
 
-它覆盖空配置；缓存往返（包括"提供缓存并没有重连"）；全部四种生命周期模式；全部三种投递类别；标准 `mcpServers` 导入及其优先级、overrides、`${VAR}` 展开和 Pi 的分钟到毫秒 `idleTimeout` 转换；容错规则；缓存路径回退；机器上存在真实 Pi 配置时的该配置（否则跳过）；以及资源半边（列出、读取、模板替换和二进制投影）。当前结果：**76 checks, 0 failures**。它通过 `npx` 启动 MCP reference server，因此首次运行会下载那个包，并且需要网络访问。
+它覆盖空配置；缓存往返（包括"提供缓存并没有重连"）；全部四种生命周期模式；全部三种投递类别；标准 `mcpServers` 导入及其优先级、overrides（包括 `disabled: true` 的 override）、`${VAR}` 展开和 Pi 的分钟到毫秒 `idleTimeout` 转换；容错规则；缓存路径回退；机器上存在真实 Pi 配置时的该配置（否则跳过）；资源半边（列出、读取、模板替换和二进制投影）；以及 `/lazy-mcp/state` 路由（响应式注册、快照形状、POST/DELETE 的持久化与边界校验）。当前结果：**92 checks, 0 failures**。
+
+harness 会**先探测 reference server**，从这次真实探测中取得工具、资源和模板数量，因此 fixture 发布新工具只会改变期望值，而不会被误判成插件缺陷。这次探测同时承担一次性的 `npx` 下载；探测失败或工具调用抛错会记为一次失败并照常打印汇总。它通过 `npx` 启动 MCP reference server，因此首次运行需要网络访问。
 
 CI 在 Linux 和 Windows 上运行 check、lint、pack 以及完整的验证 harness。
 

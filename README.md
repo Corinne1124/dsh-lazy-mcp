@@ -27,23 +27,23 @@ This gateway starts nothing at boot.
 | Server process at Harness startup | started | **not started** |
 | Server starts | at plugin activation | **on first tool call that needs it** |
 | Server stops | only on config reload / Harness restart | **after `idleDisconnectMs` idle** |
-| Standing tool definitions | one per MCP tool, sent every request | **3 fixed gateway tools** |
+| Standing tool definitions | one per MCP tool, sent every request | **5 fixed gateway tools** |
 | Tool schemas in context | all, always | **only when `mcp_tools` is called** |
 | Describing a dormant server | requires a connection | **served from cached metadata** |
 | Per-server lifecycle | one behaviour | **`lazy` / `lazy-keep-alive` / `eager` / `keep-alive`** |
 
 ## Install
 
-Requirements: Node.js 20 or newer and a DSH profile (the Web profile is the usual one). The package has **no `@deepseek-ai/*` dependency**, so a Harness peer-range change cannot break it; its single runtime dependency is the MCP TypeScript client SDK, the same SDK the official bridge uses.
+Requirements: Node.js 20 or newer and a DSH profile running 0.2.2-rc.1 or a later 0.2.x release (the Web profile is the usual one). The package has **no `@deepseek-ai/*` dependency**, so a Harness peer-range change cannot break it; its single runtime dependency is `@modelcontextprotocol/client` 2.4.0, the same MCP TypeScript SDK the official bridge uses.
 
-The package declares its supported Harness range in `engines.dsh` (`>=0.1.6 <0.4.0`). DSH checks that range against the running version before it imports any plugin code: a mismatch prints a warning that the plugin may crash or lose data and needs an exact-version exemption (`dsh plugin allow-version`) before the install or restart proceeds. Runtimes older than the check simply ignore the field.
+The package declares its supported Harness range in `engines.dsh` (`>=0.2.2-rc.1 <0.4.0`). DSH checks that range against the running version before it imports any plugin code: a mismatch prints a warning that the plugin may crash or lose data and needs an exact-version exemption (`dsh plugin allow-version`) before the install or restart proceeds. Prereleases participate in the range, so a `0.2.2-rc.N` runtime satisfies it. Runtimes older than the check simply ignore the field.
 
 Install a **versioned** tarball, not the `releases/latest/download/…` alias. A profile records the install spec verbatim, so the mutable alias pins no version: an existing profile keeps whatever bytes it downloaded while a new install gets newer code, and both report the same dependency. The versioned asset keeps what you installed identifiable.
 
 ### Option A — install a pinned release tarball
 
 ```sh
-dsh plugin --profile web add https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/download/v0.4.1/dsh-lazy-mcp-0.4.1.tgz
+dsh plugin --profile web add https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/download/v0.5.0/dsh-lazy-mcp-0.5.0.tgz
 ```
 
 Then **restart `dsh web`**. The Host half and the browser half are both loaded from the installed package, and a running Harness cannot pick up a freshly installed module without a restart.
@@ -301,7 +301,7 @@ The countdown is armed at connect and **reset by every use**, so the window is "
 
 To watch all three states in a couple of minutes, set the window to `180`: 120 s of 正在使用, 60 s of 已连接, then 休眠.
 
-The route exposes **names, states, and counts only** — never the transport target (which can be a command line) and never an environment value. `GET` is read-only and cannot wake a server. `webServer` is a **soft** dependency read through `ctx.get`, so headless and SDK profiles load the plugin with the three gateway tools and simply have no panel.
+The route exposes **names, states, and counts only** — never the transport target (which can be a command line) and never an environment value. `GET` is read-only and cannot wake a server. `webServer` is an **optional** dependency: the route is registered by a child fiber created with `ctx.inject(['webServer'])`, so it appears whenever the carrier is composed (even if that happens after this plugin) and is re-registered if the carrier is replaced. Headless and SDK profiles simply never run that child, and the gateway tools work unchanged.
 
 ### The in-conversation chip
 
@@ -371,7 +371,9 @@ Conservative by design: a rejection that happens *after* dispatch is classified 
 pnpm run verify   # or: node verify.mjs
 ```
 
-It covers the empty configuration; the cache round trip (including "serving the cache did not reconnect"); all four lifecycle modes; all three delivery classes; standard `mcpServers` import with precedence, overrides, `${VAR}` expansion and Pi's minutes-to-ms `idleTimeout` conversion; the tolerance rules; the cache path fallback; a real Pi configuration when one exists on the machine (skipped otherwise); and the resource half (listing, reading, template substitution, and the binary projection). Current result: **76 checks, 0 failures**. It spawns the MCP reference server through `npx`, so the first run downloads that package, and it needs network access.
+It covers the empty configuration; the cache round trip (including "serving the cache did not reconnect"); all four lifecycle modes; all three delivery classes; standard `mcpServers` import with precedence, overrides — including a `disabled: true` override — `${VAR}` expansion and Pi's minutes-to-ms `idleTimeout` conversion; the tolerance rules; the cache path fallback; a real Pi configuration when one exists on the machine (skipped otherwise); the resource half (listing, reading, template substitution, and the binary projection); and the `/lazy-mcp/state` route (reactive registration, snapshot shape, POST/DELETE persistence and bounds). Current result: **92 checks, 0 failures**.
+
+The harness **probes the reference server first** and derives its tool, resource, and template counts from that live probe, so a fixture release that adds tools changes the expected numbers instead of looking like a plugin defect. That probe also pays the one-time `npx` download; a failed probe or a throwing tool call is reported as a counted failure and still prints the summary. It spawns the MCP reference server through `npx`, so the first run needs network access.
 
 CI runs the check, lint, pack, and the full verification harness on Linux and Windows.
 

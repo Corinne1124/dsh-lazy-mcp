@@ -88,6 +88,14 @@ window.__ModuleLoader__.load({
     }
 
     function schedule() {
+      // The last consumer may have unmounted while a request was in flight;
+      // re-arming then would poll forever for a component that no longer
+      // exists, so the schedule is the one place that checks demand.
+      if (store.listeners.size === 0) {
+        if (store.timer !== undefined) clearTimeout(store.timer)
+        store.timer = undefined
+        return
+      }
       if (store.timer !== undefined) clearTimeout(store.timer)
       store.timer = setTimeout(() => {
         void pollOnce().then(schedule)

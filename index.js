@@ -12,12 +12,14 @@
  *   3. Under the default `lazy` lifecycle, a connection is closed after
  *      `idleDisconnectMs` of inactivity and the server process is released.
  *
- * Three small model-facing tools keep the standing tool-definition cost flat
+ * Five small model-facing tools keep the standing tool-definition cost flat
  * regardless of how many servers are configured:
  *
- *   mcp_servers  - list configured servers, lifecycle, state (never connects)
- *   mcp_tools    - list one server's tools; served from cache while dormant
- *   mcp_call     - invoke one tool, connecting on demand
+ *   mcp_servers        - list configured servers, lifecycle, state (never connects)
+ *   mcp_tools          - list one server's tools; served from cache while dormant
+ *   mcp_call           - invoke one tool, connecting on demand
+ *   mcp_resources      - list one server's resources and templates (always connects)
+ *   mcp_read_resource  - read one resource by uri, connecting on demand
  *
  * Extension point notes:
  *   - Registrations and the connection pool are owned by `ctx.effect`, so plugin
@@ -33,8 +35,16 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+
+/**
+ * This package's version, read from the manifest beside this module so the MCP
+ * `clientInfo` cannot drift from the released package the way a hard-coded
+ * string does.
+ */
+const PLUGIN_VERSION = createRequire(import.meta.url)('./package.json').version
 
 /** Cordis plugin name used by loader diagnostics. */
 const name = 'lazy-mcp'
@@ -56,6 +66,17 @@ const LIFECYCLE_MODES = ['lazy', 'eager', 'keep-alive', 'lazy-keep-alive']
 const CACHE_VERSION = 1
 const CACHE_MAX_TOOLS_PER_SERVER = 2_000
 const CACHE_MAX_BYTES = 8 * 1024 * 1024
+
+/**
+ * Output ceilings. The per-block limit alone is not enough: a server may answer
+ * with hundreds of blocks, and every one of them is billed as context. The
+ * total cap turns a pathological result into a bounded reading with an explicit
+ * truncation marker instead of a runaway turn.
+ */
+const MAX_BLOCK_CHARS = 8_000
+const MAX_TOOL_TEXT_CHARS = 24_000
+const MAX_RESOURCE_TEXT_CHARS = 32_000
+const MAX_STRUCTURED_CHARS = 4_000
 
 /** Env names the subprocess seam treats as credential-shaped. */
 const CREDENTIAL_ENV_PATTERN = /KEY|PASSWORD|SECRET|TOKEN/i
@@ -329,6 +350,14 @@ function buildRawEntries(raw, imported, logger) {
       if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
         throw new Error(`lazy-mcp: overrides.${serverName} must be a mapping`)
       }
+      // `disabled: true` removes the entry from every other source, so it must
+      // remove it here too. Without this a documented "switch it off from the
+      // other tool's file" override silently kept the server enabled.
+      if (patch.disabled === true) {
+        byName.delete(serverName)
+        disabledNames.add(serverName)
+        continue
+      }
       byName.set(serverName, { ...existing, ...patch, name: serverName })
     }
   }
@@ -531,7 +560,7 @@ async function saveCache(cachePath, cache, logger) {
   if (cachePath === undefined) return
   try {
     const text = JSON.stringify(cache)
-    if (text.length > CACHE_MAX_BYTES) {
+    if (Buffer.byteLength(text, 'utf8') > CACHE_MAX_BYTES) {
       logger?.warn?.(`lazy-mcp: metadata cache exceeds ${CACHE_MAX_BYTES} bytes; not written`)
       return
     }
@@ -764,39 +793,46 @@ async function withTimeout(promise, ms, what) {
  * Flatten MCP content blocks into bounded plain text.
  *
  * Images, audio, embedded resources, and unknown blocks become an explicit
- * marker instead of being dropped silently.
+ * marker instead of being dropped silently. The per-block bound keeps one huge
+ * text block readable; the total bound keeps a chatty server from spending the
+ * whole context window in one call.
  *
  * @param content - Raw MCP `content` array, if the server returned one.
  * @param limit - Maximum characters kept per block.
+ * @param totalLimit - Maximum characters kept for the whole result.
  * @returns A readable text rendering.
  */
-function summarizeContent(content, limit = 8_000) {
+function summarizeContent(content, limit = MAX_BLOCK_CHARS, totalLimit = MAX_TOOL_TEXT_CHARS) {
   if (!Array.isArray(content)) return '(no content)'
   const parts = []
+  let used = 0
+  let truncated = false
   for (const block of content) {
+    let part
     if (typeof block !== 'object' || block === null) {
-      parts.push(String(block))
-      continue
-    }
-    if (block.type === 'text' && typeof block.text === 'string') {
-      parts.push(block.text.length > limit ? `${block.text.slice(0, limit)}\n… [truncated]` : block.text)
-      continue
-    }
-    if (block.type === 'image') {
-      parts.push(`[image omitted: ${block.mimeType ?? 'unknown type'}]`)
-      continue
-    }
-    if (block.type === 'audio') {
-      parts.push(`[audio omitted: ${block.mimeType ?? 'unknown type'}]`)
-      continue
-    }
-    if (block.type === 'resource') {
+      part = String(block)
+    } else if (block.type === 'text' && typeof block.text === 'string') {
+      part = block.text.length > limit ? `${block.text.slice(0, limit)}\n… [truncated]` : block.text
+    } else if (block.type === 'image') {
+      part = `[image omitted: ${block.mimeType ?? 'unknown type'}]`
+    } else if (block.type === 'audio') {
+      part = `[audio omitted: ${block.mimeType ?? 'unknown type'}]`
+    } else if (block.type === 'resource') {
       const uri = block.resource?.uri
-      parts.push(typeof uri === 'string' ? `[resource: ${uri}]` : '[resource]')
-      continue
+      part = typeof uri === 'string' ? `[resource: ${uri}]` : '[resource]'
+    } else {
+      part = `[${String(block.type ?? 'unknown')} block]`
     }
-    parts.push(`[${String(block.type ?? 'unknown')} block]`)
+    if (used + part.length > totalLimit) {
+      const room = Math.max(0, totalLimit - used)
+      if (room > 0) parts.push(part.slice(0, room))
+      truncated = true
+      break
+    }
+    parts.push(part)
+    used += part.length + 1
   }
+  if (truncated) parts.push(`… [result truncated at ${totalLimit} characters]`)
   return parts.length > 0 ? parts.join('\n') : '(no content)'
 }
 
@@ -811,31 +847,40 @@ function summarizeContent(content, limit = 8_000) {
  *
  * @param contents - Raw MCP `contents` array from a read result.
  * @param limit - Maximum characters kept per text body.
+ * @param totalLimit - Maximum characters kept for the whole result.
  * @returns A readable text rendering.
  */
-function summarizeResourceContents(contents, limit = 8_000) {
+function summarizeResourceContents(contents, limit = MAX_BLOCK_CHARS, totalLimit = MAX_RESOURCE_TEXT_CHARS) {
   if (!Array.isArray(contents) || contents.length === 0) return '(no content)'
   const parts = []
+  let used = 0
+  let truncated = false
   for (const entry of contents) {
-    if (typeof entry !== 'object' || entry === null) {
-      parts.push(String(entry))
-      continue
-    }
-    const header = [entry.uri, entry.mimeType]
-      .filter((value) => typeof value === 'string' && value !== '')
-      .join('  ')
+    const header = typeof entry === 'object' && entry !== null
+      ? [entry.uri, entry.mimeType].filter((value) => typeof value === 'string' && value !== '').join('  ')
+      : ''
     const lead = header === '' ? '' : `${header}\n`
-    if (typeof entry.text === 'string') {
-      const body = entry.text.length > limit ? `${entry.text.slice(0, limit)}\n… [truncated]` : entry.text
-      parts.push(`${lead}${body}`)
-      continue
+    let body
+    if (typeof entry !== 'object' || entry === null) {
+      body = String(entry)
+    } else if (typeof entry.text === 'string') {
+      body = entry.text.length > limit ? `${entry.text.slice(0, limit)}\n… [truncated]` : entry.text
+    } else if (typeof entry.blob === 'string') {
+      body = `[binary resource: ${entry.blob.length} base64 characters; available to programmatic callers]`
+    } else {
+      body = '[resource with neither text nor blob]'
     }
-    if (typeof entry.blob === 'string') {
-      parts.push(`${lead}[binary resource: ${entry.blob.length} base64 characters; available to programmatic callers]`)
-      continue
+    const part = `${lead}${body}`
+    if (used + part.length > totalLimit) {
+      const room = Math.max(0, totalLimit - used)
+      if (room > 0) parts.push(part.slice(0, room))
+      truncated = true
+      break
     }
-    parts.push(`${lead}[resource with neither text nor blob]`)
+    parts.push(part)
+    used += part.length + 2
   }
+  if (truncated) parts.push(`… [result truncated at ${totalLimit} characters]`)
   return parts.join('\n\n')
 }
 
@@ -843,7 +888,10 @@ function summarizeResourceContents(contents, limit = 8_000) {
  * Whether an error means "this server does not implement that method".
  *
  * The JSON-RPC code is the reliable signal; the message check is a fallback
- * for transports that lose the code.
+ * for transports that lose the code. It deliberately does **not** match a bare
+ * "not supported": an ordinary failure such as "operation not supported for
+ * this resource" is a real error, and reclassifying it would tell the model the
+ * capability is absent instead of reporting the failure.
  *
  * @param error - The thrown value.
  * @returns True when the server answered "method not found".
@@ -852,7 +900,7 @@ function isMethodNotFound(error) {
   const code = error?.code ?? error?.cause?.code
   if (code === -32601) return true
   const message = error instanceof Error ? error.message : String(error)
-  return /method not found|not supported|-32601/i.test(message)
+  return /method not found|method_not_found|-32601/i.test(message)
 }
 
 /**
@@ -1165,7 +1213,7 @@ async function apply(ctx, config) {
     record.pending = (async () => {
       const transport = createTransport(record.server)
       const client = new Client(
-        { name: 'dsh-lazy-mcp', version: '0.2.0' },
+        { name: 'dsh-lazy-mcp', version: PLUGIN_VERSION },
         { capabilities: {}, versionNegotiation: { mode: 'auto' } },
       )
       try {
@@ -1259,7 +1307,7 @@ async function apply(ctx, config) {
         const record = records.get(server.serverName)
         const bits = [`lifecycle=${server.lifecycle}`, `transport=${server.transport}`]
         if (record.status === 'dormant' && record.lastError !== undefined) {
-          bits.push('state=dormant (last connect failed)')
+          bits.push('state=dormant (last attempt failed)')
         } else {
           bits.push(`state=${record.status}`)
         }
@@ -1392,25 +1440,32 @@ async function apply(ctx, config) {
         )
       } catch (error) {
         // The request left this process, so the outcome is unknown. Reset the
-        // connection so a later call starts from a clean transport.
+        // connection so a later call starts from a clean transport, and keep
+        // the reason on the record so the status panel reports a failed
+        // attempt instead of a reassuring dormant dot.
         const message = error instanceof Error ? error.message : String(error)
+        record.lastError = message
         await disconnect(record, 'call failed')
         throw deliveryError('may_have_run', `mcp_call ${record.server.serverName}/${tool.name} failed: ${message}`)
       }
 
       if (result?.isError === true) {
+        // A tool-level error answer means the connection is healthy: only a
+        // transport failure belongs in `lastError`, or the panel would call a
+        // live server "failed".
         throw deliveryError(
           'server_error',
           `mcp_call ${record.server.serverName}/${tool.name} reported an error:\n${summarizeContent(result?.content)}`,
         )
       }
 
+      record.lastError = undefined
       if (record.status === 'ready') touchIdle(record)
       const text = summarizeContent(result?.content)
       const structured = result?.structuredContent
       const trailer = structured === undefined
         ? ''
-        : `\n\nstructuredContent: ${JSON.stringify(structured).slice(0, 4_000)}`
+        : `\n\nstructuredContent: ${JSON.stringify(structured).slice(0, MAX_STRUCTURED_CHARS)}`
       return textValue(`${text}${trailer}`)
     },
   })
@@ -1546,7 +1601,8 @@ async function apply(ctx, config) {
         result = await record.client.readResource({ uri }, { signal: exec?.signal })
       } catch (error) {
         // A read is idempotent, so a retry can never double-apply anything —
-        // the delivery class exists only to keep the vocabulary uniform.
+        // the delivery class exists only to keep the vocabulary uniform. The
+        // connection is still usable, so `lastError` stays untouched.
         if (isMethodNotFound(error)) {
           throw deliveryError(
             'server_error',
@@ -1579,18 +1635,22 @@ async function apply(ctx, config) {
 
   // The browser status panel's data source and its one setting. `webServer` is
   // the Host's HTTP carrier and is absent in the headless and SDK profiles, so
-  // this is a soft dependency read through `ctx.get`: the three gateway tools
-  // work everywhere, and the panel simply does not exist where no browser
-  // carrier is composed.
+  // this must stay optional: the gateway tools work everywhere, and the panel
+  // simply does not exist where no browser carrier is composed.
+  //
+  // It is acquired through `ctx.inject`, which starts a child fiber only while
+  // the service is actually available and re-runs it when the service is
+  // replaced. Reading `ctx.get('webServer')` once at activation is not
+  // enough: a carrier composed later, or restarted, would leave the route
+  // unregistered and the panel permanently empty.
   //
   // `GET` is read-only and never touches a server, so opening the panel cannot
   // wake anything. `POST`/`DELETE` change only the idle window: no server is
   // connected, disconnected, or reconfigured, and a running deadline is merely
   // re-armed. The carrier is loopback-only, and the payload is bounded and
   // validated before anything is written.
-  const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
-  if (webServer !== undefined && typeof webServer.register === 'function') {
-    ctx.effect(
+  function registerStatusRoute(routeCtx, webServer) {
+    routeCtx.effect(
       () => webServer.register({
         kind: 'exact',
         path: '/lazy-mcp/state',
@@ -1654,6 +1714,19 @@ async function apply(ctx, config) {
       }),
       'lazy-mcp.statusRoute',
     )
+  }
+
+  if (typeof ctx.inject === 'function') {
+    // A hard dependency of this child fiber only: no `webServer`, no child
+    // fiber, and therefore no effect on the model-facing tools.
+    ctx.inject(['webServer'], (webCtx) => {
+      const carrier = webCtx.webServer
+      if (carrier !== undefined && typeof carrier.register === 'function') registerStatusRoute(webCtx, carrier)
+    })
+  } else {
+    // Older Cordis without `ctx.inject`: degrade to the one-shot soft lookup.
+    const carrier = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
+    if (carrier !== undefined && typeof carrier.register === 'function') registerStatusRoute(ctx, carrier)
   }
 
   // `eager` and `keep-alive` begin connecting at activation, but activation

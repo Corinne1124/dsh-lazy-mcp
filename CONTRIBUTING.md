@@ -55,7 +55,7 @@ Then restart `dsh web`. See the README for configuration and the status panel.
 | `cordis.patch.yml` | Default bundle configuration |
 | `dsh-plugin.naming.json` | Declared names (tools, routes, Loader id) |
 | `scripts/check-package.mjs` | Keeps the package identity in lockstep |
-| `verify.mjs` | Self-check harness (76 checks) |
+| `verify.mjs` | Self-check harness (92 checks; probes the reference server for its actual surface) |
 | `probe-*.mjs` | One-off capability/resource probes, not part of the plugin |
 
 ## Code guidelines

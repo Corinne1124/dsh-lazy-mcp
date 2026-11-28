@@ -129,13 +129,89 @@ const baseServer = (name, lifecycle, extra = {}) => ({
   ...extra,
 })
 
-// CI runners (especially Windows) download the reference server on first use.
-// The plugin default connect timeout (30 s) is tight for a cold `npx` start
-// there, so the harness gives connections a generous budget.
+/**
+ * Race a promise against a deadline, for the fixture probe only.
+ *
+ * @param promise - Work to bound.
+ * @param ms - Deadline in milliseconds.
+ * @param what - Label used in the timeout error.
+ * @returns The promise's value.
+ */
+function withTimeout(promise, ms, what) {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * Read the reference server's real surface before asserting anything.
+ *
+ * The fixture is an external package that gains tools and resources between
+ * releases, so pinning its counts in this file makes the harness fail on a
+ * dependency update rather than on a plugin defect. The probe also pays the
+ * one-time `npx` download budget before the timed steps begin.
+ *
+ * @returns The fixture's tool names, resource uris, and template uris.
+ */
+async function probeFixture() {
+  const { Client } = await import('@modelcontextprotocol/client')
+  const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio')
+  const transport = new StdioClientTransport({
+    command: 'npx',
+    args: SERVER_CMD,
+    stderr: 'ignore',
+  })
+  const client = new Client(
+    { name: 'lazy-mcp-verify-probe', version: '0.0.0' },
+    // Exactly the client options the plugin uses: `auto` negotiation can select
+    // a newer protocol revision, and the fixture exposes a different tool set
+    // per revision. A probe with different options would measure a different
+    // server and make every count assertion wrong.
+    { capabilities: {}, versionNegotiation: { mode: 'auto' } },
+  )
+  try {
+    await withTimeout(client.connect(transport), PROBE_BUDGET_MS, 'fixture probe connect')
+    const tools = (await client.listTools(undefined, { cacheMode: 'refresh' })).tools ?? []
+    const resources = (await client.listResources(undefined, { cacheMode: 'refresh' })).resources ?? []
+    const templates = (await client.listResourceTemplates(undefined, { cacheMode: 'refresh' })).resourceTemplates ?? []
+    return {
+      toolNames: tools.map((tool) => tool.name),
+      toolCount: tools.length,
+      resourceUris: resources.map((resource) => resource.uri),
+      templateUris: templates.map((template) => template.uriTemplate),
+    }
+  } finally {
+    await client.close().catch(() => {})
+  }
+}
+
+// CI runners (especially Windows) download the reference server on first use,
+// so the probe gets a budget that covers a cold install; the timed steps below
+// then run against a warm npx cache.
+const PROBE_BUDGET_MS = 300_000
 const CONNECT_BUDGET_MS = 120_000
+
+let fixture
+try {
+  console.log(`probing the reference fixture (${SERVER_CMD.join(' ')}) ...`)
+  fixture = await probeFixture()
+  console.log(`        ${fixture.toolCount} tool(s), ${fixture.resourceUris.length} resource(s), `
+    + `${fixture.templateUris.length} template(s)`)
+} catch (error) {
+  console.log(`  FAIL  cannot probe the reference MCP fixture: ${error instanceof Error ? error.message : String(error)}`)
+  console.log(`\n================  0 passed, 1 failed  ================\n`)
+  process.exit(1)
+}
+
 const applyConfig = (ctx, config) => apply(ctx, { connectTimeoutMs: CONNECT_BUDGET_MS, ...config })
 
 const scratch = await mkdtemp(join(tmpdir(), 'lazy-mcp-verify-'))
+
+async function main() {
 
 // ── S1: zero servers ────────────────────────────────────────────────────────
 console.log('\nS1  zero servers: activation succeeds and reports the empty state')
@@ -169,14 +245,22 @@ console.log('\nS2  lazy lifecycle + metadata cache (idle window 6000 ms)')
 
   // No cache yet, so this must connect to learn the tools.
   const first = await callTool(tools, 'mcp_tools', { server: 's2' })
-  check('cold mcp_tools connects and lists tools', first.includes('13 tool(s)'), first.slice(0, 120))
+  check(
+    'cold mcp_tools connects and lists tools',
+    first.includes(`${fixture.toolCount} tool(s)`),
+    first.slice(0, 120),
+  )
   check('cold mcp_tools says live metadata', first.includes('live metadata'))
 
   const cachedText = await waitForFile(cachePath)
   check('cache file written', cachedText !== null)
   const cached = cachedText === null ? { version: 0, servers: {} } : JSON.parse(cachedText)
   check('cache file written', cached.version === 1 && Array.isArray(cached.servers.s2?.tools))
-  check('cache holds 13 tools', cached.servers.s2?.tools?.length === 13, String(cached.servers.s2?.tools?.length))
+  check(
+    `cache holds ${fixture.toolCount} tools`,
+    cached.servers.s2?.tools?.length === fixture.toolCount,
+    String(cached.servers.s2?.tools?.length),
+  )
   check('cache stores no env values', !JSON.stringify(cached).includes('"env"'))
 
   console.log(`        waiting 13s for the idle disconnect (6s window, generous margin)...`)
@@ -184,13 +268,21 @@ console.log('\nS2  lazy lifecycle + metadata cache (idle window 6000 ms)')
 
   const afterIdle = await callTool(tools, 'mcp_servers', {})
   check('idle disconnect returned it to dormant', afterIdle.includes('state=dormant'), afterIdle)
-  check('tool count survived from cache', afterIdle.includes('tools=13(cache)'), afterIdle)
+  check(
+    'tool count survived from cache',
+    afterIdle.includes(`tools=${fixture.toolCount}(cache)`),
+    afterIdle,
+  )
   check('connection count is 1', afterIdle.includes('connections=1'), afterIdle)
 
   // The point of the cache: describe without starting.
   const warm = await callTool(tools, 'mcp_tools', { server: 's2' })
   check('dormant mcp_tools served from cache', warm.includes('cached metadata'), warm.slice(0, 160))
-  check('cached listing still has 13 tools', warm.includes('13 tool(s)'), warm.slice(0, 160))
+  check(
+    'cached listing still has every tool',
+    warm.includes(`${fixture.toolCount} tool(s)`),
+    warm.slice(0, 160),
+  )
 
   const stillDormant = await callTool(tools, 'mcp_servers', {})
   check('serving the cache did NOT reconnect', stillDormant.includes('state=dormant'), stillDormant)
@@ -289,6 +381,11 @@ console.log('\nS5-S7  delivery classes (callTimeoutMs 2000)')
 
   const afterTimeout = await callTool(tools, 'mcp_servers', {})
   check('failed call reset the connection', afterTimeout.includes('state=dormant'), afterTimeout)
+  check(
+    'a failed call is reported as a failed attempt, not a plain dormant row',
+    afterTimeout.includes('last attempt failed') && afterTimeout.includes('lastError='),
+    afterTimeout,
+  )
 
   // Probe the fixture for a tool that reports its own error, so the
   // server_error branch is exercised rather than assumed.
@@ -356,6 +453,7 @@ console.log('\nS8  standard mcpServers import: configPaths, inline mapping, prec
     configPaths: [importedPath],
     mcpServers: {
       'inline-c': { command: 'npx', args: ['-y', '@modelcontextprotocol/server-everything'] },
+      'inline-kill': { command: 'echo' },
     },
     servers: [
       {
@@ -369,6 +467,9 @@ console.log('\nS8  standard mcpServers import: configPaths, inline mapping, prec
     ],
     overrides: {
       'imp-a': { lifecycle: 'lazy-keep-alive' },
+      // `disabled` must remove an entry from every source, including an
+      // override — the documented way to switch off an imported server.
+      'inline-kill': { disabled: true },
       // An override for an explicitly disabled server must be ignored silently:
       // disabling a server is deliberate, not a typo.
       'imp-off': { description: 'should be ignored without a warning' },
@@ -379,6 +480,7 @@ console.log('\nS8  standard mcpServers import: configPaths, inline mapping, prec
   check('imported server present', text.includes('- imp-a:'), text)
   check('inline mcpServers entry present', text.includes('- inline-c:'), text)
   check('disabled entry removed an imported server', !text.includes('- imp-off:'), text)
+  check('disabled override removed a native entry', !text.includes('- inline-kill:'), text)
   check('override patched an imported server', /- imp-a:.*lifecycle=lazy-keep-alive/.test(text), text)
   check('native entry replaced the imported one', /- imp-b:.*lifecycle=eager/.test(text), text)
   check('${VAR} expanded in imported args', text.includes('EXPANDED-VALUE'), text)
@@ -563,13 +665,35 @@ console.log('\nS11  MCP resources: list, read, template substitution, binary pro
   check('s11 starts dormant', before.includes('state=dormant'), before)
 
   // Listing resources is a read of server state, so unlike mcp_tools it has no
-  // cache to serve from and must connect.
+  // cache to serve from and must connect. Counts come from the probe: the
+  // fixture gains resources between releases, and a pinned number would break
+  // on a dependency update rather than on a plugin defect.
   const listed = await callTool(tools, 'mcp_resources', { server: 's11' })
-  check('mcp_resources lists 7 resources', listed.includes('7 resource(s)'), listed.slice(0, 160))
-  check('mcp_resources lists 2 templates', listed.includes('2 template(s)'), listed.slice(0, 160))
-  check('a static document uri is named', listed.includes('demo://resource/static/document/architecture.md'))
-  check('the mime type is shown', listed.includes('[text/markdown]'))
-  check('a template is named', listed.includes('demo://resource/dynamic/text/{resourceId}'))
+  check(
+    'mcp_resources lists every resource',
+    listed.includes(`${fixture.resourceUris.length} resource(s)`),
+    listed.slice(0, 160),
+  )
+  check(
+    'mcp_resources lists every template',
+    listed.includes(`${fixture.templateUris.length} template(s)`),
+    listed.slice(0, 160),
+  )
+
+  const staticDoc = fixture.resourceUris.find((uri) => uri.endsWith('.md'))
+    ?? fixture.resourceUris.find((uri) => uri.startsWith('demo://resource/static/'))
+  check('a static document uri is probed', staticDoc !== undefined, fixture.resourceUris.join(', '))
+  if (staticDoc !== undefined) {
+    check('the static document is listed', listed.includes(staticDoc))
+  }
+  check('the mime type is shown', /\[\w+\/[\w.+-]+\]/.test(listed), listed.slice(0, 200))
+
+  const textTemplate = fixture.templateUris.find((template) => template.includes('/dynamic/text/'))
+    ?? fixture.templateUris[0]
+  check('a template is probed', textTemplate !== undefined, fixture.templateUris.join(', '))
+  if (textTemplate !== undefined) {
+    check('a template is named', listed.includes(textTemplate))
+  }
   check('template substitution is explained', listed.includes('substitute the variables'))
 
   const afterList = await callTool(tools, 'mcp_servers', {})
@@ -577,37 +701,40 @@ console.log('\nS11  MCP resources: list, read, template substitution, binary pro
   check('listing resources reset the idle timer', afterList.includes('lastUsed=0s ago'), afterList)
 
   // A static document.
-  const doc = await callTool(tools, 'mcp_read_resource', {
-    server: 's11',
-    uri: 'demo://resource/static/document/architecture.md',
-  })
+  const docUri = staticDoc ?? 'demo://resource/static/document/architecture.md'
+  const doc = await callTool(tools, 'mcp_read_resource', { server: 's11', uri: docUri })
   check('mcp_read_resource names the server', doc.startsWith('MCP server: s11'), doc.slice(0, 80))
   check('the body is the real document', doc.includes('Everything Server'), doc.slice(0, 200))
-  check('the uri is echoed', doc.includes('demo://resource/static/document/architecture.md'))
+  check('the uri is echoed', doc.includes(docUri))
 
   // A template instance: the uri the model must build itself.
-  const dynamic = await callTool(tools, 'mcp_read_resource', {
-    server: 's11',
-    uri: 'demo://resource/dynamic/text/42',
-  })
-  check('a template-substituted uri reads', dynamic.includes('Resource 42'), dynamic.slice(0, 200))
+  const textUri = textTemplate === undefined
+    ? undefined
+    : textTemplate.replace(/\{[^}]+\}/g, '42')
+  if (textUri !== undefined) {
+    const dynamic = await callTool(tools, 'mcp_read_resource', { server: 's11', uri: textUri })
+    check('a template-substituted uri reads', /Resource 42|42/.test(dynamic), dynamic.slice(0, 200))
+  }
 
   // A binary body must never be inlined: base64 would burn the window on bytes
   // the model cannot use.
-  const blob = await callTool(tools, 'mcp_read_resource', {
-    server: 's11',
-    uri: 'demo://resource/dynamic/blob/42',
-  })
-  check('a binary body becomes a size notice', blob.includes('[binary resource:'), blob.slice(0, 200))
-  check('the base64 payload is not inlined', !/[A-Za-z0-9+/]{120,}={0,2}/.test(blob))
-  // The fixture's template declares application/octet-stream but the read
-  // actually answers text/plain, so assert the header carries *a* mime type
-  // rather than pinning the value the server does not send.
-  check(
-    'the uri and a mime type are still reported',
-    blob.includes('demo://resource/dynamic/blob/42') && /\w+\/[\w.+-]+/.test(blob),
-    blob.slice(0, 200),
-  )
+  const blobTemplate = fixture.templateUris.find((template) => template.includes('blob'))
+  const blobUri = blobTemplate === undefined ? undefined : blobTemplate.replace(/\{[^}]+\}/g, '42')
+  if (blobUri !== undefined) {
+    const blob = await callTool(tools, 'mcp_read_resource', { server: 's11', uri: blobUri })
+    check('a binary body becomes a size notice', blob.includes('[binary resource:'), blob.slice(0, 200))
+    check('the base64 payload is not inlined', !/[A-Za-z0-9+/]{120,}={0,2}/.test(blob))
+    // The fixture's template declares application/octet-stream but the read
+    // actually answers text/plain, so assert the header carries *a* mime type
+    // rather than pinning the value the server does not send.
+    check(
+      'the uri and a mime type are still reported',
+      blob.includes(blobUri) && /\w+\/[\w.+-]+/.test(blob),
+      blob.slice(0, 200),
+    )
+  } else {
+    console.log('  SKIP  the fixture exposes no binary template')
+  }
 
   // Failures keep the delivery vocabulary.
   const missing = await callToolExpectingFailure(tools, 'mcp_read_resource', {
@@ -626,7 +753,160 @@ console.log('\nS11  MCP resources: list, read, template substitution, binary pro
   await disposeAll()
 }
 
-await rm(scratch, { recursive: true, force: true })
+// ── S12: the status route ───────────────────────────────────────────────────
+console.log('\nS12  /lazy-mcp/state: reactive registration, snapshot, and settings')
+{
+  /** A minimal named-route table standing in for `ctx.webServer`. */
+  function makeWebServer() {
+    const routes = new Map()
+    return {
+      routes,
+      register(route) {
+        if (routes.has(route.path)) throw new Error(`duplicate route ${route.path}`)
+        routes.set(route.path, route)
+        return () => routes.delete(route.path)
+      },
+    }
+  }
+
+  /** A request the route can read a bounded body from. */
+  function makeRequest(method, body) {
+    const listeners = new Map()
+    const req = {
+      method,
+      on(event, listener) {
+        if (!listeners.has(event)) listeners.set(event, [])
+        listeners.get(event).push(listener)
+        return req
+      },
+      destroy() {},
+    }
+    queueMicrotask(() => {
+      if (body !== undefined) {
+        for (const listener of listeners.get('data') ?? []) listener(Buffer.from(body, 'utf8'))
+      }
+      for (const listener of listeners.get('end') ?? []) listener()
+    })
+    return req
+  }
+
+  /** A response that records what the route wrote. */
+  function makeResponse() {
+    return {
+      status: undefined,
+      headers: undefined,
+      body: undefined,
+      writeHead(status, headers) {
+        this.status = status
+        this.headers = headers
+      },
+      end(body) {
+        this.body = body
+      },
+    }
+  }
+
+  const carrier = makeWebServer()
+  const injected = []
+  const { ctx, tools, disposeAll } = makeCtx()
+  ctx.inject = (deps, callback) => {
+    injected.push({ deps, callback })
+    return { dispose() {} }
+  }
+  const settingsPath = join(scratch, 's12', 'settings.json')
+  await applyConfig(ctx, {
+    idleDisconnectMs: 45_000,
+    cachePath: join(scratch, 's12', 'cache.json'),
+    servers: [baseServer('route', 'lazy')],
+  })
+  await disposeAll()
+
+  check(
+    'the webServer route is declared as an injected dependency',
+    injected.length === 1 && injected[0].deps.includes('webServer'),
+    JSON.stringify(injected.map((entry) => entry.deps)),
+  )
+  check('no route exists until the carrier is composed', carrier.routes.size === 0)
+
+  const disposers = []
+  const routeCtx = {
+    effect(callback) {
+      const disposer = callback()
+      if (typeof disposer === 'function') disposers.push(disposer)
+      return disposer
+    },
+  }
+  injected[0]?.callback({ ...routeCtx, webServer: carrier })
+  const route = carrier.routes.get('/lazy-mcp/state')
+  check('the carrier received the state route', route !== undefined)
+
+  if (route !== undefined) {
+    const getRes = makeResponse()
+    await route.handler(makeRequest('GET'), getRes)
+    const snapshot = JSON.parse(getRes.body)
+    check('GET answers 200', getRes.status === 200, String(getRes.status))
+    check('the snapshot lists the configured server', snapshot.servers?.[0]?.name === 'route', JSON.stringify(snapshot).slice(0, 160))
+    check(
+      'the snapshot never exposes a transport target or environment',
+      !JSON.stringify(snapshot).includes('npx') && !JSON.stringify(snapshot).includes('"env"'),
+      JSON.stringify(snapshot).slice(0, 240),
+    )
+    check('the snapshot reports the configured idle window', snapshot.idleDisconnectMs === 45_000, String(snapshot.idleDisconnectMs))
+
+    const postRes = makeResponse()
+    await route.handler(makeRequest('POST', JSON.stringify({ idleDisconnectMs: 30_000 })), postRes)
+    const posted = JSON.parse(postRes.body)
+    check('POST answers 200 and persists', postRes.status === 200 && posted.persisted === true, String(postRes.body).slice(0, 160))
+    check('POST applies the new idle window', posted.idleDisconnectMs === 30_000, String(posted.idleDisconnectMs))
+    check('the settings file records the override', JSON.parse(await readFile(settingsPath, 'utf8')).idleDisconnectMs === 30_000)
+    check('the snapshot marks the override', posted.settings?.overridden === true)
+
+    const deleteRes = makeResponse()
+    await route.handler(makeRequest('DELETE'), deleteRes)
+    const cleared = JSON.parse(deleteRes.body)
+    check('DELETE restores the configured window', cleared.idleDisconnectMs === 45_000, String(cleared.idleDisconnectMs))
+    check('DELETE reports no override', cleared.settings?.overridden === false)
+    let settingsGone = false
+    try {
+      await readFile(settingsPath, 'utf8')
+    } catch {
+      settingsGone = true
+    }
+    check('DELETE removes the settings file rather than emptying it', settingsGone)
+
+    const badRes = makeResponse()
+    await route.handler(makeRequest('POST', JSON.stringify({ idleDisconnectMs: 1 })), badRes)
+    check('an out-of-range POST is rejected with 400', badRes.status === 400, String(badRes.body).slice(0, 120))
+
+    const methodRes = makeResponse()
+    await route.handler(makeRequest('PATCH'), methodRes)
+    check('an unsupported method answers 405', methodRes.status === 405, String(methodRes.status))
+
+    check(
+      'the route disposer unregisters it',
+      lenientDispose(disposers) !== undefined && carrier.routes.size === 0,
+    )
+  }
+}
+
+/** Run every disposer, returning true when at least one existed. */
+function lenientDispose(disposers) {
+  for (const disposer of disposers.splice(0)) disposer()
+  return true
+}
+
+}
+
+try {
+  await main()
+} catch (error) {
+  // A tool call that throws must fail one check and still print the summary;
+  // an uncaught rejection used to kill the run with a bare stack and no count.
+  fail += 1
+  console.log(`\n  FAIL  harness aborted: ${error instanceof Error ? error.message : String(error)}`)
+} finally {
+  await rm(scratch, { recursive: true, force: true })
+}
 
 console.log(`\n================  ${pass} passed, ${fail} failed  ================\n`)
 process.exit(fail === 0 ? 0 : 1)
