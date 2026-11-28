@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-[![CI](https://github.com/zhe97396-tech/dsh-lazy-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhe97396-tech/dsh-lazy-mcp/actions/workflows/ci.yml)
+[![CI](https://github.com/Corinne1124/dsh-lazy-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Corinne1124/dsh-lazy-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 
@@ -43,7 +43,7 @@
 ### 方案 A — 安装固定版本的 release tarball
 
 ```sh
-dsh plugin --profile web add https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/download/v0.5.0/dsh-lazy-mcp-0.5.0.tgz
+dsh plugin --profile web add https://github.com/Corinne1124/dsh-lazy-mcp/releases/download/v0.5.0/dsh-lazy-mcp-0.5.0.tgz
 ```
 
 然后**重启 `dsh web`**。Host 半边和浏览器半边都从已安装的包加载，而运行中的 Harness 不重启就无法拾取刚安装的模块。
@@ -51,14 +51,14 @@ dsh plugin --profile web add https://github.com/zhe97396-tech/dsh-lazy-mcp/relea
 ### 方案 B — 从 GitHub 安装
 
 ```sh
-dsh plugin --profile web add github:zhe97396-tech/dsh-lazy-mcp
+dsh plugin --profile web add github:Corinne1124/dsh-lazy-mcp
 ```
 
 这条跟的是默认分支而不是某个 release，只适合跟随开发。
 
 ### 方案 C — 安装已下载的 tarball
 
-从 [Releases](https://github.com/zhe97396-tech/dsh-lazy-mcp/releases) 页面下载 `dsh-lazy-mcp-<version>.tgz`，通过插件管理器安装（或 `dsh plugin --profile web add ./dsh-lazy-mcp-<version>.tgz`），然后重启 `dsh web`。
+从 [Releases](https://github.com/Corinne1124/dsh-lazy-mcp/releases) 页面下载 `dsh-lazy-mcp-<version>.tgz`，通过插件管理器安装（或 `dsh plugin --profile web add ./dsh-lazy-mcp-<version>.tgz`），然后重启 `dsh web`。
 
 该插件由 profile 中的一行 `- id: lazy-mcp` 启用。仅配置的变更通常可以热重载，**但当它随一个被替换的包一起到达时，管理器会把它推迟到重启**（结果会显示 `application: "restart-required"`）。把该行关掉再打开——即插件管理器对 `include:lazy-mcp` 执行 `set_plugin`——会强制重新组合（re-compose）并立即应用新配置，无需重启。
 

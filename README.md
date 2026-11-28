@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-[![CI](https://github.com/zhe97396-tech/dsh-lazy-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zhe97396-tech/dsh-lazy-mcp/actions/workflows/ci.yml)
+[![CI](https://github.com/Corinne1124/dsh-lazy-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Corinne1124/dsh-lazy-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 
@@ -43,7 +43,7 @@ Install a **versioned** tarball, not the `releases/latest/download/…` alias. A
 ### Option A — install a pinned release tarball
 
 ```sh
-dsh plugin --profile web add https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/download/v0.5.0/dsh-lazy-mcp-0.5.0.tgz
+dsh plugin --profile web add https://github.com/Corinne1124/dsh-lazy-mcp/releases/download/v0.5.0/dsh-lazy-mcp-0.5.0.tgz
 ```
 
 Then **restart `dsh web`**. The Host half and the browser half are both loaded from the installed package, and a running Harness cannot pick up a freshly installed module without a restart.
@@ -51,14 +51,14 @@ Then **restart `dsh web`**. The Host half and the browser half are both loaded f
 ### Option B — install from GitHub
 
 ```sh
-dsh plugin --profile web add github:zhe97396-tech/dsh-lazy-mcp
+dsh plugin --profile web add github:Corinne1124/dsh-lazy-mcp
 ```
 
 This tracks the default branch rather than a release, so it is the right choice only for following development.
 
 ### Option C — install a downloaded tarball
 
-Download `dsh-lazy-mcp-<version>.tgz` from the [Releases](https://github.com/zhe97396-tech/dsh-lazy-mcp/releases) page and install it through the plugin manager (or `dsh plugin --profile web add ./dsh-lazy-mcp-<version>.tgz`), then restart `dsh web`.
+Download `dsh-lazy-mcp-<version>.tgz` from the [Releases](https://github.com/Corinne1124/dsh-lazy-mcp/releases) page and install it through the plugin manager (or `dsh plugin --profile web add ./dsh-lazy-mcp-<version>.tgz`), then restart `dsh web`.
 
 The plugin is enabled by an `- id: lazy-mcp` row in the profile. A configuration-only change normally hot-reloads, **but when it ships inside a replaced package the manager defers it to the restart** (the result reads `application: "restart-required"`). Toggling the row off and on — the plugin manager's `set_plugin` on `include:lazy-mcp` — forces a re-compose and applies the new configuration immediately, without a restart.
 

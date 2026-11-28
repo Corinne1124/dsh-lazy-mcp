@@ -12,13 +12,13 @@
     "lazy-loading",
     "gateway"
   ],
-  "homepage": "https://github.com/zhe97396-tech/dsh-lazy-mcp#readme",
+  "homepage": "https://github.com/Corinne1124/dsh-lazy-mcp#readme",
   "bugs": {
-    "url": "https://github.com/zhe97396-tech/dsh-lazy-mcp/issues"
+    "url": "https://github.com/Corinne1124/dsh-lazy-mcp/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zhe97396-tech/dsh-lazy-mcp.git"
+    "url": "git+https://github.com/Corinne1124/dsh-lazy-mcp.git"
   },
   "license": "MIT",
   "main": "index.js",

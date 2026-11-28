@@ -41,7 +41,7 @@ plugin is not enough.
 # install directly from a checkout or a packed tarball
 dsh plugin --profile web add ./dsh-lazy-mcp-0.4.0.tgz
 # or install from GitHub
-dsh plugin --profile web add github:zhe97396-tech/dsh-lazy-mcp
+dsh plugin --profile web add github:Corinne1124/dsh-lazy-mcp
 ```
 
 Then restart `dsh web`. See the README for configuration and the status panel.

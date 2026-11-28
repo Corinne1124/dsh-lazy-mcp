@@ -109,6 +109,6 @@ First public release.
   carrying the author's local MCP servers. Add your own servers in the plugin
   configuration (see the README examples).
 
-[0.5.0]: https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/tag/v0.5.0
+[0.5.0]: https://github.com/Corinne1124/dsh-lazy-mcp/releases/tag/v0.5.0
 [0.4.1]: https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/tag/v0.4.1
 [0.4.0]: https://github.com/zhe97396-tech/dsh-lazy-mcp/releases/tag/v0.4.0
